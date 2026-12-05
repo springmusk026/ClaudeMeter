@@ -153,7 +153,13 @@ func summarize(_ entries: [Entry], hasLogs: Bool, live: LiveData, history: [Limi
     let weekStart = s[.week].start
     let previousStart = cal.date(byAdding: .day, value: -7, to: weekStart)!
     for e in entries where e.date >= previousStart && e.date < weekStart { s.previousWeek.add(e) }
-    s.unpriced = Set(entries.lazy.filter { rate(for: $0.model) == nil }.map(\.model)).sorted()
+    // Consecutive entries nearly always share a model, so few reach the set
+    var models = Set<String>(), lastModel = ""
+    for e in entries where e.model != lastModel {
+        lastModel = e.model
+        models.insert(lastModel)
+    }
+    s.unpriced = models.filter { rate(for: $0) == nil }.sorted()
     return s
 }
 
@@ -167,14 +173,20 @@ private func periodStats(_ entries: [Entry], _ p: Period, firstDay: Date, now: D
 
     var models: [String: Bucket] = [:], projects: [String: Bucket] = [:], slots: [Date: Bucket] = [:]
     // Entries are oldest first, so walk back from the newest and stop at the period start
+    // Calendar lookups are slow: neighbouring entries share a chart slot, so reuse it
+    var slot: DateInterval?
     for e in entries.reversed() {
         if e.date < st.start { break }
         st.total.add(e)
-        models[modelName(e.model), default: Bucket()].add(e)
+        models[e.model, default: Bucket()].add(e)
         projects[e.project, default: Bucket()].add(e)
-        slots[cal.dateInterval(of: p.unit, for: e.date)!.start, default: Bucket()].add(e)
+        if slot.map({ e.date < $0.start || e.date >= $0.end }) ?? true {
+            slot = cal.dateInterval(of: p.unit, for: e.date)!
+        }
+        slots[slot!.start, default: Bucket()].add(e)
     }
-    st.models = ranked(models)
+    // Several model ids can share a display name
+    st.models = ranked(models.reduce(into: [:]) { $0[modelName($1.key), default: Bucket()].merge($1.value) })
     st.projects = ranked(projects)
     st.series = slots.map { Point(date: $0.key, bucket: $0.value) }
         .sorted { $0.date < $1.date }
@@ -221,11 +233,15 @@ private func recentSessions(_ entries: [Entry], limit: Int = 6) -> [SessionStats
         var s = sessions[e.session]
             ?? SessionStats(id: e.session, project: e.project, model: "", start: e.date, end: e.date)
         s.end = e.date
-        s.model = modelName(e.model)
+        s.model = e.model
         s.bucket.add(e)
         sessions[e.session] = s
     }
-    return Array(sessions.values.sorted { $0.end > $1.end }.prefix(limit))
+    return sessions.values.sorted { $0.end > $1.end }.prefix(limit).map {
+        var s = $0
+        s.model = modelName(s.model)
+        return s
+    }
 }
 
 /// Status lines only refresh while Claude Code redraws, so a session's latest

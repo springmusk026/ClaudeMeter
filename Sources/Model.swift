@@ -33,14 +33,30 @@ struct Entry {
     let session: String
     let account: String
     let input, output, cacheRead, cacheWrite5m, cacheWrite1h: Int
+    /// Priced once, when the entry is read: every summary adds it up several times.
+    let cost: Double
 
-    // Cache writes cost 1.25x input (5 min) or 2x input (1 hour)
-    var cost: Double {
-        guard let r = rate(for: model) else { return 0 }
-        let sum = Double(input) * r.input + Double(output) * r.output
-            + Double(cacheRead) * r.cacheRead
-            + Double(cacheWrite5m) * r.input * 1.25 + Double(cacheWrite1h) * r.input * 2
-        return sum / 1_000_000
+    init(date: Date, model: String, project: String, session: String, account: String,
+         input: Int, output: Int, cacheRead: Int, cacheWrite5m: Int, cacheWrite1h: Int) {
+        self.date = date
+        self.model = model
+        self.project = project
+        self.session = session
+        self.account = account
+        self.input = input
+        self.output = output
+        self.cacheRead = cacheRead
+        self.cacheWrite5m = cacheWrite5m
+        self.cacheWrite1h = cacheWrite1h
+        // Cache writes cost 1.25x input (5 min) or 2x input (1 hour)
+        if let r = rate(for: model) {
+            let sum = Double(input) * r.input + Double(output) * r.output
+                + Double(cacheRead) * r.cacheRead
+                + Double(cacheWrite5m) * r.input * 1.25 + Double(cacheWrite1h) * r.input * 2
+            cost = sum / 1_000_000
+        } else {
+            cost = 0
+        }
     }
 }
 

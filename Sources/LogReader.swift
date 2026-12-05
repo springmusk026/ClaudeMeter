@@ -10,6 +10,9 @@ final class LogReader {
     }
 
     private var files: [String: FileState] = [:]
+    // Every file's entries merged, deduplicated and sorted, kept between passes
+    private var merged: [Entry] = []
+    private var seen = Set<String>()
     private let marker = Data("\"type\":\"assistant\"".utf8)
     private let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -19,33 +22,52 @@ final class LogReader {
 
     /// Every account's entries, oldest first.
     func load(_ accounts: [Account]) -> [Entry] {
-        var live = Set<String>()
-        var seen = Set<String>()
-        var all: [Entry] = []
+        var paths: [String] = []
+        var fresh: [(key: String, entry: Entry)] = []
+        var rebuild = false
         for account in accounts {
             guard let walker = FileManager.default.enumerator(
                 at: account.projects, includingPropertiesForKeys: [.fileSizeKey]) else { continue }
-            read(walker, account: account.id, live: &live, seen: &seen, into: &all)
+            for case let url as URL in walker where url.pathExtension == "jsonl" {
+                let path = url.path
+                paths.append(path)
+                let size = UInt64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+
+                var state = files[path] ?? FileState()
+                if size < state.offset {  // file was rewritten
+                    state = FileState()
+                    rebuild = true
+                }
+                if size > state.offset {
+                    let known = state.items.count
+                    readNewLines(url, account: account.id, into: &state)
+                    fresh += state.items[known...]
+                }
+                files[path] = state
+            }
         }
-        files = files.filter { live.contains($0.key) }
-        return all.sorted { $0.date < $1.date }
-    }
 
-    private func read(_ walker: FileManager.DirectoryEnumerator, account: String,
-                      live: inout Set<String>, seen: inout Set<String>, into all: inout [Entry]) {
-        for case let url as URL in walker where url.pathExtension == "jsonl" {
-            let path = url.path
-            live.insert(path)
-            let size = UInt64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-
-            var state = files[path] ?? FileState()
-            if size < state.offset { state = FileState() }  // file was rewritten
-            if size > state.offset { readNewLines(url, account: account, into: &state) }
-            files[path] = state
-
-            // The same API response can be logged more than once; count it once
-            for item in state.items where seen.insert(item.key).inserted { all.append(item.entry) }
+        // Logs normally only grow, so new entries are added to what's already merged.
+        // Start over only when a file was rewritten or removed.
+        if files.count != paths.count {
+            let live = Set(paths)
+            files = files.filter { live.contains($0.key) }
+            rebuild = true
         }
+        if rebuild {
+            merged = []
+            seen = []
+            fresh = paths.flatMap { files[$0]?.items ?? [] }
+        }
+
+        // The same API response can be logged more than once; count it once
+        var sorted = true
+        for item in fresh where seen.insert(item.key).inserted {
+            if let last = merged.last, item.entry.date < last.date { sorted = false }
+            merged.append(item.entry)
+        }
+        if !sorted { merged.sort { $0.date < $1.date } }
+        return merged
     }
 
     private func readNewLines(_ url: URL, account: String, into state: inout FileState) {

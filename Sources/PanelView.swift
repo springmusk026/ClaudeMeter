@@ -77,7 +77,12 @@ struct PanelView: View {
         }
         .frame(width: 344)
         .animation(Motion.spring, value: current)
-        .onAppear { if previewTab == nil { store.probeLimits() } }
+        .onAppear {
+            guard previewTab == nil else { return }
+            store.panelOpen = true
+            store.probeLimits()
+        }
+        .onDisappear { if previewTab == nil { store.panelOpen = false } }
     }
 
     // MARK: Header and footer
