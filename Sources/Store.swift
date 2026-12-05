@@ -33,6 +33,13 @@ final class UsageStore: ObservableObject {
     private var timer: Timer?
     private var busy = false
     private var pending = false
+    private var lastRefresh = Date.distantPast
+    private var refreshScheduled = false
+
+    /// Set while the panel is on screen, where changes should show up right away.
+    var panelOpen = false {
+        didSet { if panelOpen && !oldValue { refresh() } }
+    }
 
     init() {
         UserDefaults.standard.register(defaults: ["limitAlerts": true, "probeLimits": true, "weeklyInIcon": true])
@@ -49,6 +56,9 @@ final class UsageStore: ObservableObject {
         probeTimer = Timer.scheduledTimer(withTimeInterval: 5 * 60, repeats: true) { [weak self] _ in
             self?.probeLimits(force: true)
         }
+        // Neither needs to be punctual; tolerance lets macOS group the wakeups with others
+        timer?.tolerance = 10
+        probeTimer?.tolerance = 30
     }
 
     /// For snapshots and `--json`: loads once, synchronously, with no watchers or notifications.
@@ -191,12 +201,26 @@ final class UsageStore: ObservableObject {
     /// Logs change as Claude works; live files change whenever a status line refreshes.
     private func watch() {
         let paths = accounts.flatMap { [$0.projects.path, $0.liveDir.path] }
-        watcher = FolderWatcher(paths: paths) { [weak self] in self?.refresh() }
+        watcher = FolderWatcher(paths: paths) { [weak self] in self?.filesChanged() }
+    }
+
+    /// While Claude works, files change about every second. The menu bar doesn't
+    /// need to follow that closely, so changes are batched unless the panel is open.
+    private func filesChanged() {
+        let wait = (panelOpen ? 1 : 10) - Date().timeIntervalSince(lastRefresh)
+        if wait <= 0 { return refresh() }
+        guard !refreshScheduled else { return }
+        refreshScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            self?.refreshScheduled = false
+            self?.refresh()
+        }
     }
 
     func refresh() {
         if busy { pending = true; return }
         busy = true
+        lastRefresh = Date()
         let accounts = self.accounts
         let probes = self.probes
         queue.async { [weak self] in
@@ -233,7 +257,7 @@ extension UsageStore {
             var live = LiveReader.load(dir: a.liveDir, account: a.id)
             if let report = probes[a.id] { live.apply(report) }
             lives.append(live)
-            let own = entries.filter { $0.account == a.id }
+            let own = accounts.count == 1 ? entries : entries.filter { $0.account == a.id }
             snaps[a.id] = summarize(own, hasLogs: !own.isEmpty, live: live, history: history.samples(for: a.id))
         }
         snaps[all] = accounts.count == 1

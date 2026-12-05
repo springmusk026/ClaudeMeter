@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Much lower energy use: refreshing while Claude works took most of a CPU core with large logs and now takes a few percent. Entries are priced once, new log lines are added to the existing summary data instead of rebuilding it, and file changes are batched to every 10 seconds while the panel is closed.
 - README: Settings section, build-from-source install (no release yet), fresh screenshots.
 - Redesigned Settings: General, Limits, Accounts and About tabs instead of one long page.
   - The menu bar option shows a live preview of each choice.
